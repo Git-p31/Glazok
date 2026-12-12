@@ -6,7 +6,7 @@ const { contextBridge } = require("electron");
 const { VCamWriter, FMT_BGRA, FMT_RGBA, MAX_W, MAX_H } = require("./vcam");
 
 const SLOTS = 4;   // Cam 1..4; 0 — Program
-contextBridge.exposeInMainWorld("glazokStudio", { slots: SLOTS, version: "1.0.0" });
+contextBridge.exposeInMainWorld("glazokStudio", { slots: SLOTS, version: require("./package.json").version });
 
 class Output {
   constructor(index) {

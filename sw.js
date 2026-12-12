@@ -1,6 +1,6 @@
 "use strict";
 
-const CACHE_NAME = "glazok-studio-v18";
+const CACHE_NAME = "glazok-studio-v19";
 
 const STATIC_ASSETS = [
   "./",

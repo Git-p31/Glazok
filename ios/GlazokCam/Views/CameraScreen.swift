@@ -9,6 +9,7 @@ struct CameraScreen: View {
             Color.black.ignoresSafeArea()
             PreviewView(model: model).ignoresSafeArea()
             FocusRing(point: model.focusMarker, id: model.focusMarkerID).ignoresSafeArea()
+            TallyFrame(state: model.tally).ignoresSafeArea()
 
             VStack(spacing: 12) {
                 topBar
@@ -158,6 +159,21 @@ struct ActionButton: View {
             .overlay(RoundedRectangle(cornerRadius: 20, style: .continuous).stroke(Color.white.opacity(0.13)))
             .clipShape(RoundedRectangle(cornerRadius: 20, style: .continuous))
         }
+    }
+}
+
+/// Tally: красная рамка по краю экрана — телефон в эфире, зелёная — в предпросмотре.
+struct TallyFrame: View {
+    let state: String
+
+    var body: some View {
+        let color: Color? = state == "program" ? Color(red: 0.97, green: 0.3, blue: 0.3)
+            : state == "preview" ? Color(red: 0.2, green: 0.83, blue: 0.6) : nil
+        Rectangle()
+            .strokeBorder(color ?? .clear, lineWidth: 8)
+            .shadow(color: (color ?? .clear).opacity(0.6), radius: 14)
+            .animation(.easeOut(duration: 0.2), value: state)
+            .allowsHitTesting(false)
     }
 }
 

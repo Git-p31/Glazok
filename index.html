@@ -88,6 +88,11 @@
   button.pill[hidden] { display: none; }
   .action.stop { background: rgba(248, 113, 113, .2); border-color: rgba(248, 113, 113, .5); color: #fecaca; }
 
+  /* Tally: красная рамка — в эфире, зелёная — в предпросмотре */
+  .tally { position: absolute; inset: 0; pointer-events: none; border: 0 solid transparent; transition: border-color .2s, box-shadow .2s; }
+  .tally.program { border: 8px solid var(--red); box-shadow: inset 0 0 46px rgba(248, 113, 113, .5); }
+  .tally.preview { border: 8px solid var(--green); box-shadow: inset 0 0 36px rgba(52, 211, 153, .35); }
+
   /* Сканер */
   #scanner { display: none; position: fixed; inset: 0; z-index: 50; background: #000; }
   #scanner.active { display: block; }
@@ -221,6 +226,7 @@
   <div id="camera-view">
     <video id="camera-video" autoplay playsinline muted></video>
     <div id="focus-ring" class="focus-ring"></div>
+    <div id="tally" class="tally"></div>
 
     <div class="camera-ui">
       <div class="top-row">
@@ -349,6 +355,7 @@ const state = {
   charging: false,
   hasBattery: false,
   wantLive: false,            // монитор велел транслировать именно с этого телефона
+  tally: null,                // "program" | "preview" | "off" — сообщает монитор; null — старый монитор без tally
   denied: false,
   statusTimer: null,
   linkTimer: null,
@@ -390,6 +397,18 @@ function toast(message) {
   el.textContent = message;
   $("toast-container").appendChild(el);
   setTimeout(() => el.remove(), 2800);
+}
+
+/* Статус во время передачи видео: монитор с tally сообщает, эфир это или только предпросмотр. */
+function setLiveStatus() {
+  if (state.tally === "preview") setStatus("ПРЕДПРОСМОТР", "ok");
+  else if (state.tally === "off") setStatus("ПЕРЕДАЧА В OBS/vMix", "ok");
+  else setStatus("В ЭФИРЕ", "live");
+}
+
+function renderTally() {
+  const el = $("tally");
+  if (el) el.className = "tally " + (state.tally === "program" || state.tally === "preview" ? state.tally : "");
 }
 
 function setStatus(text, type = "ok") {
@@ -627,7 +646,7 @@ function onTrackEnded() {
   setTimeout(async () => {
     try {
       await swapCamera();
-      if (state.connected) setStatus("В ЭФИРЕ", "live"); else setStatus("ПОДКЛЮЧЕНИЕ…", "warning");
+      if (state.connected) setLiveStatus(); else setStatus("ПОДКЛЮЧЕНИЕ…", "warning");
     } catch (error) {
       console.error("Camera recover failed:", error);
       setStatus("КАМЕРА НЕДОСТУПНА", "bad");
@@ -1115,6 +1134,8 @@ function openControl() {
     if (state.ctrl !== conn) return;
     state.ctrl = null;
     stopStatusTimer();
+    state.tally = null;             // без связи с монитором неизвестно, в эфире ли мы; монитор пришлёт заново
+    renderTally();
     if (state.stopping || state.denied) return;
     if (!state.wantLive) setStatus("ПОДКЛЮЧЕНИЕ К МОНИТОРУ", "warning");
     scheduleRedial(false);
@@ -1140,6 +1161,15 @@ function onCtrlData(data) {
       break;
     case "viewer-remove":
       if (typeof data.viewerId === "string") { state.viewerIds.delete(data.viewerId); closeViewerCall(data.viewerId); }
+      break;
+    case "tally":
+      if (["program", "preview", "off"].includes(data.state)) {
+        const was = state.tally;
+        state.tally = data.state;
+        renderTally();
+        if (data.state === "program" && was !== "program" && navigator.vibrate) { try { navigator.vibrate([90, 60, 90]); } catch {} }
+        if (state.connected && state.wantLive) setLiveStatus();
+      }
       break;
     case "go-idle":
       state.wantLive = false;
@@ -1204,6 +1234,8 @@ async function connectCamera() {
   state.stopping = false;
   state.denied = false;
   state.wantLive = false;
+  state.tally = null;
+  renderTally();
   state.retry = 0;
   state.fpsCap = Number(fpsSelect.value) >= 60 ? 60 : 30;
   state.maxLevel = levelIndex(Number(resSelect.value), state.fpsCap);
@@ -1402,7 +1434,7 @@ function markLive() {
     applyEncoding(state.currentLevel);
     updateLocalQuality();
   }
-  setStatus("В ЭФИРЕ", "live");
+  setLiveStatus();
   standbyNote.hidden = true;
   sendStatus();
   if (!state.statsTimer) startAdaptiveMonitoring();
@@ -1584,7 +1616,7 @@ async function evaluateNetwork() {
     return;
   }
   state.badStreak = 0;
-  setStatus("В ЭФИРЕ", "live");
+  setLiveStatus();
 
   /* Всё спокойно: потерь нет, задержка низкая, браузер ничем не ограничен — поднимаем качество. */
   if (state.currentLevel < state.maxLevel && now >= state.upBlockedUntil) {

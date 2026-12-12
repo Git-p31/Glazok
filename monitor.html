@@ -42,11 +42,34 @@
   .device-item { padding: 12px 14px; margin-bottom: 8px; border-radius: 14px; background: rgba(255, 255, 255, .04); border: 1px solid var(--line); cursor: pointer; transition: border-color .18s, background .18s; }
   .device-item:hover { background: rgba(255, 255, 255, .065); }
   .device-item.selected { border-color: rgba(124, 131, 255, .75); background: rgba(124, 131, 255, .09); }
-  .device-item.active { border-color: rgba(52, 211, 153, .7); background: rgba(52, 211, 153, .08); }
+  /* Цвета как у тally на телефоне: эфир — красный, предпросмотр — зелёный */
+  .device-item.active { border-color: rgba(248, 113, 113, .75); background: rgba(248, 113, 113, .08); }
+  .device-item.preview { border-color: rgba(52, 211, 153, .7); background: rgba(52, 211, 153, .07); }
   .device-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
   .device-title { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 700; font-size: 14px; }
+  .key { flex: 0 0 auto; min-width: 20px; height: 20px; padding: 0 5px; margin-right: 8px; border-radius: 6px; display: inline-grid; place-items: center; background: rgba(255, 255, 255, .08); border: 1px solid var(--line); color: var(--muted); font: 700 11px/1 ui-monospace, Consolas, monospace; }
+  .device-name { display: flex; align-items: center; min-width: 0; }
   .device-info { display: flex; align-items: center; gap: 12px; margin-top: 3px; font-size: 12px; color: var(--muted); }
-  .device-info .st.live { color: var(--green); font-weight: 700; }
+  .device-info .st.live { color: var(--red); font-weight: 700; }
+  .device-info .st.pvw { color: var(--green); font-weight: 700; }
+  .dev-warns { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; }
+  .dev-warn { padding: 3px 8px; border-radius: var(--pill); font-size: 11.5px; font-weight: 650; background: rgba(251, 191, 36, .12); border: 1px solid rgba(251, 191, 36, .35); color: #fde68a; }
+  .dev-warn.bad { background: rgba(248, 113, 113, .14); border-color: rgba(248, 113, 113, .5); color: #fecaca; }
+  .dev-warn.info { background: rgba(147, 197, 253, .1); border-color: rgba(147, 197, 253, .3); color: #bfdbfe; }
+
+  /* Предпросмотр */
+  .pvw-box { position: relative; aspect-ratio: 16 / 9; border-radius: 14px; overflow: hidden; background: #000; border: 2px solid rgba(52, 211, 153, .55); }
+  .pvw-box.off { border-color: var(--line); }
+  .pvw-box video { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: contain; }
+  .pvw-empty { position: absolute; inset: 0; display: grid; place-items: center; padding: 12px; text-align: center; color: var(--muted); font-size: 12.5px; }
+  .pvw-name { position: absolute; left: 8px; top: 8px; max-width: calc(100% - 16px); padding: 3px 9px; border-radius: var(--pill); background: rgba(5, 32, 22, .8); color: #a7f3d0; font-size: 11.5px; font-weight: 700; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .pvw-name:empty { display: none; }
+  .pvw-toggle { display: flex; align-items: center; gap: 6px; font-size: 12px; color: var(--muted); cursor: pointer; }
+  .pvw-toggle input { accent-color: var(--green); }
+  .pvw-keys { margin-top: 10px; color: var(--muted); font-size: 11.5px; line-height: 1.6; }
+  .pvw-keys kbd { padding: 1px 5px; border-radius: 5px; background: rgba(255, 255, 255, .08); border: 1px solid var(--line); font: 700 11px ui-monospace, Consolas, monospace; color: var(--text); }
+  .chip.warn strong { color: #fde68a; }
+  .chip.bad strong { color: #fecaca; }
   .icon-btn { flex: 0 0 auto; width: 28px; height: 28px; border-radius: 9px; display: grid; place-items: center; color: var(--muted); transition: background .18s, color .18s; }
   .icon-btn:hover { background: var(--card-2); color: var(--text); }
   .dev-btn { width: 100%; margin-top: 10px; min-height: 36px; border-radius: var(--pill); font-size: 12.5px; font-weight: 700; background: var(--text); color: #0b0c14; transition: filter .18s, transform .18s; }
@@ -213,7 +236,7 @@
 
     <div class="statbar">
       <div class="chip">Качество <strong id="quality">—</strong></div>
-      <div class="chip">FPS <strong id="fps">—</strong></div>
+      <div id="fps-chip" class="chip">FPS <strong id="fps">—</strong></div>
       <div class="chip">Связь <strong id="route">—</strong></div>
     </div>
 
@@ -221,6 +244,19 @@
   </section>
 
   <aside class="side">
+    <section class="card panel">
+      <div class="panel-head">
+        <div class="panel-title">Предпросмотр</div>
+        <label class="pvw-toggle" title="Выбранный телефон заранее передаёт видео — переключение в эфир мгновенное"><input id="pvw-toggle" type="checkbox">включён</label>
+      </div>
+      <div id="pvw-box" class="pvw-box">
+        <video id="pvw-video" autoplay playsinline muted></video>
+        <div id="pvw-empty" class="pvw-empty"></div>
+        <div id="pvw-name" class="pvw-name"></div>
+      </div>
+      <div class="pvw-keys"><kbd>1</kbd>–<kbd>9</kbd> выбрать камеру · <kbd>Enter</kbd> в эфир (камеры меняются местами)</div>
+    </section>
+
     <section class="card panel">
       <div class="panel-head">
         <div class="panel-title">Комната</div>
@@ -316,7 +352,7 @@ const setKey = $("set-key");
 const setEndpoint = $("set-endpoint");
 const setResult = $("set-result");
 const devCount = $("dev-count");
-const APP_VERSION = "v18";
+const APP_VERSION = "v19";
 const quality = $("quality");
 const fps = $("fps");
 const routeEl = $("route");
@@ -338,7 +374,6 @@ let cameraCall = null;       // видеозвонок телефона в эф�
 let room = null;
 let activeStream = null;
 let reconnectTimer = null;
-let statsTimer = null;
 let failCount = 0;
 let roomToken = null;
 let pending = null;          // { conn, md } — камера ждёт ручного подтверждения
@@ -346,7 +381,6 @@ let liveCid = null;          // телефон, которому велено т
 let selectedCid = null;      // телефон, выбранный в списке
 let graceTimer = null;
 let startTimer = null;
-let prevBytes = null;
 let lastViewMsg = null;
 
 const approved = new Set();           // cid камер, которым разрешено подключение
@@ -365,6 +399,20 @@ const SLOTS_KEY = "glazok_slots";
 let slotByCid = {};
 try { slotByCid = JSON.parse(localStorage.getItem(SLOTS_KEY) || "{}") || {}; } catch {}
 function camSlot(cam) { return STUDIO && cam ? (Number(slotByCid[cam.cid]) || 0) : 0; }
+
+/* Предпросмотр (Preview): выбранный в списке телефон заранее передаёт видео, поэтому
+   переход в эфир мгновенный. Выключатель — для экономии батареи и трафика. */
+const PVW_KEY = "glazok_pvw";
+let pvwOn = true;
+try { pvwOn = localStorage.getItem(PVW_KEY) !== "0"; } catch {}
+function previewCid() {
+  return pvwOn && selectedCid && selectedCid !== liveCid && cams.has(selectedCid) ? selectedCid : null;
+}
+/* Нужно ли видео с телефона, кроме эфира: своя камера Cam N или предпросмотр */
+function wantsFeed(cam) { return !!cam && (camSlot(cam) > 0 || cam.cid === previewCid()); }
+
+/* Качество приёма по каждому видеопотоку: cid -> { fps, kbps, route } (обновляет pollHealth) */
+const health = new Map();
 
 const clamp = (v, lo, hi) => Math.min(hi, Math.max(lo, v));
 const escapeHtml = text => String(text).replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
@@ -410,29 +458,71 @@ function batteryText(cam) {
 /* ---------- Список камер ---------- */
 
 function camState(cam) {
+  const streaming = !!(feeds.get(cam.cid) && feeds.get(cam.cid).stream);
   if (liveCid === cam.cid) return activeStream ? "live" : "starting";
-  if (camSlot(cam)) return feeds.get(cam.cid) && feeds.get(cam.cid).stream ? "feed" : "feed-starting";
+  if (cam.cid === previewCid()) return streaming ? "preview" : "preview-starting";
+  if (camSlot(cam)) return streaming ? "feed" : "feed-starting";
   return "waiting";
 }
 
-function renderDevices() {
+/* Предупреждения по камере: батарея, пропавшая связь, мало кадров, низкий битрейт, TURN. */
+function camWarnings(cam) {
+  const out = [];
+  if (Date.now() - cam.lastSeen > 12000) out.push({ lvl: "bad", text: "Нет связи с телефоном" });
+  if (typeof cam.battery === "number" && !cam.charging && cam.battery <= 15) {
+    out.push({ lvl: cam.battery <= 7 ? "bad" : "warn", text: "Батарея " + Math.round(cam.battery) + "%" });
+  }
+  const feed = feeds.get(cam.cid);
+  const h = feed && feed.stream ? health.get(cam.cid) : null;
+  if (h) {
+    if (h.kbps === 0) out.push({ lvl: "bad", text: "Видео не идёт" });
+    else {
+      if (typeof h.fps === "number" && h.fps < 15) out.push({ lvl: h.fps < 8 ? "bad" : "warn", text: "Мало кадров: " + Math.round(h.fps) + " к/с" });
+      // битрейт сильно зависит от сюжета (статичная сцена сжимается в сотни кбит/с), поэтому порог низкий;
+      // надёжнее о плохой сети говорят потери пакетов
+      if (typeof h.kbps === "number" && h.kbps < 300) out.push({ lvl: "warn", text: "Низкий битрейт: " + Math.round(h.kbps) + " кбит/с" });
+      if (typeof h.loss === "number" && h.loss >= 3) out.push({ lvl: h.loss >= 10 ? "bad" : "warn", text: "Потери пакетов: " + Math.round(h.loss) + "%" });
+    }
+    if (h.route === "relay") out.push({ lvl: "info", text: "Через TURN" });
+  }
+  return out;
+}
+
+let devicesSig = "";
+function renderDevices(onlyIfChanged) {
   const focused = document.activeElement;
   if (focused && focused.tagName === "SELECT" && devicesList.contains(focused)) return;   // не закрываем открытый список
+  if (onlyIfChanged) {
+    // плановое обновление предупреждений: не перерисовываем список без необходимости
+    const sig = Array.from(cams.values(), cam => cam.cid + camState(cam) + JSON.stringify(camWarnings(cam))).join("|");
+    if (sig === devicesSig) return;
+  }
+  devicesSig = Array.from(cams.values(), cam => cam.cid + camState(cam) + JSON.stringify(camWarnings(cam))).join("|");
   devCount.textContent = cams.size ? String(cams.size) : "";
   if (cams.size === 0) {
-    devicesList.innerHTML = '<div class="device-empty">Пока никого нет.<br>Подключённые телефоны ждут команды «Запустить эфир» и видео не передают.</div>';
+    devicesList.innerHTML = '<div class="device-empty">Пока никого нет.<br>Подключённые телефоны ждут эфира и видео не передают; выбранный в списке показывается в предпросмотре.</div>';
     return;
   }
   let html = "";
+  let number = 0;
   cams.forEach(cam => {
+    number++;
     const st = camState(cam);
     const icon = cam.charging ? "⚡" : "🔋";
     const slot = camSlot(cam);
-    const statusText = st === "live" ? '<span class="st live">В эфире</span>'
+    const slotNote = slot ? ` · Cam ${slot}` : "";
+    const statusText = st === "live" ? '<span class="st live">● В эфире</span>'
       : st === "starting" ? '<span class="st">Запуск…</span>'
+      : st === "preview" ? `<span class="st pvw">Предпросмотр${slotNote}</span>`
+      : st === "preview-starting" ? `<span class="st">Предпросмотр: запуск…</span>`
       : st === "feed" ? `<span class="st feed">Cam ${slot}: передаёт</span>`
       : st === "feed-starting" ? `<span class="st">Cam ${slot}: запуск…</span>`
       : '<span class="st">Ожидание</span>';
+    const warns = camWarnings(cam);
+    const warnHtml = warns.length
+      ? '<div class="dev-warns">' + warns.map(w => `<span class="dev-warn ${w.lvl}">${escapeHtml(w.text)}</span>`).join("") + "</div>"
+      : "";
+    const keyHtml = number <= 9 ? `<span class="key" title="Клавиша ${number} — выбрать">${number}</span>` : "";
     let slotHtml = "";
     if (STUDIO) {
       slotHtml = '<div class="slot-row"><span>Камера в OBS/vMix</span><select data-act="slot" aria-label="Виртуальная камера">'
@@ -448,12 +538,13 @@ function renderDevices() {
     else { action = "start"; label = "Переключить сюда"; cls = "switch"; }
 
     html += `
-      <div class="device-item ${st === "live" ? "active" : ""} ${selectedCid === cam.cid ? "selected" : ""}" data-cid="${escapeHtml(cam.cid)}">
+      <div class="device-item ${liveCid === cam.cid ? "active" : ""} ${previewCid() === cam.cid ? "preview" : selectedCid === cam.cid ? "selected" : ""}" data-cid="${escapeHtml(cam.cid)}">
         <div class="device-head">
-          <div class="device-title">${escapeHtml(camTitle(cam))}</div>
+          <div class="device-name">${keyHtml}<div class="device-title">${escapeHtml(camTitle(cam))}</div></div>
           <button class="icon-btn" data-act="rename" title="Переименовать" aria-label="Переименовать" type="button"><svg class="icon"><use href="#i-edit"/></svg></button>
         </div>
         <div class="device-info"${batteryTip}><span class="bat">${icon} ${batteryText(cam)}</span>${statusText}</div>
+        ${warnHtml}
         ${slotHtml}
         <button class="dev-btn ${cls}" data-act="${action}" type="button">${label}</button>
       </div>`;
@@ -489,31 +580,89 @@ function saveSlots() { try { localStorage.setItem(SLOTS_KEY, JSON.stringify(slot
 /* Одна камера Cam N — один телефон: назначение отбирает её у прежнего. */
 function setSlot(cid, slot) {
   Object.keys(slotByCid).forEach(other => {
-    if (slot && other !== cid && Number(slotByCid[other]) === slot) {
-      delete slotByCid[other];
-      releaseFeed(cams.get(other));
-    }
+    if (slot && other !== cid && Number(slotByCid[other]) === slot) delete slotByCid[other];
   });
   if (slot) slotByCid[cid] = slot; else delete slotByCid[cid];
   saveSlots();
-  const cam = cams.get(cid);
-  if (slot) ensureFeed(cam); else releaseFeed(cam);
   renderSlotOutputs();
-  refreshAll();
+  refreshAll();                      // syncFeeds включит или остановит передачу
 }
 
-/* Телефон с камерой Cam N передаёт видео всегда. Clean Output получает видео только с телефона в эфире,
-   поэтому перед go-live забираем у телефона адреса зрителей. */
+/* Телефон с камерой Cam N или в предпросмотре передаёт видео, хотя он не в эфире. Clean Output получает
+   видео только с телефона в эфире, поэтому перед go-live забираем у телефона адреса зрителей. */
 function ensureFeed(cam) {
-  if (!cam || !camSlot(cam) || cam.cid === liveCid || feeds.has(cam.cid)) return;
+  if (!cam || cam.cid === liveCid || !wantsFeed(cam) || feeds.has(cam.cid)) return;
+  if (!cam.conn || !cam.conn.open) return;
+  if (cam.feedAsked && Date.now() - cam.feedAsked < 8000) return;   // команда уже отправлена, ждём звонок
+  cam.feedAsked = Date.now();
   viewers.forEach(viewerId => sendTo(cam, { type: "viewer-remove", viewerId }));
   sendTo(cam, { type: "go-live" });
 }
 
 function releaseFeed(cam) {
   if (!cam || cam.cid === liveCid) return;
+  cam.feedAsked = 0;
   sendTo(cam, { type: "go-idle" });
   closeFeed(cam.cid);
+}
+
+/* Приводит передачу видео в соответствие с эфиром, предпросмотром и камерами Cam N. */
+function syncFeeds() {
+  cams.forEach(cam => {
+    if (cam.cid === liveCid) return;
+    if (wantsFeed(cam)) ensureFeed(cam);
+    else if (feeds.has(cam.cid) || cam.feedAsked) releaseFeed(cam);
+  });
+  renderPreview();
+  sendTallies();
+}
+
+/* ---------- Tally: телефон знает, в эфире он или в предпросмотре (рамка на экране) ---------- */
+
+function tallyOf(cam) {
+  if (cam.cid === liveCid) return "program";
+  if (cam.cid === previewCid()) return "preview";
+  return "off";
+}
+
+function sendTallies() {
+  cams.forEach(cam => {
+    const state = tallyOf(cam);
+    if (cam.tallySent !== state && sendTo(cam, { type: "tally", state })) cam.tallySent = state;
+  });
+}
+
+/* ---------- Окно предпросмотра ---------- */
+
+const pvwVideo = $("pvw-video");
+const pvwBox = $("pvw-box");
+const pvwEmpty = $("pvw-empty");
+const pvwName = $("pvw-name");
+const pvwToggle = $("pvw-toggle");
+pvwToggle.checked = pvwOn;
+pvwToggle.addEventListener("change", () => {
+  pvwOn = pvwToggle.checked;
+  try { localStorage.setItem(PVW_KEY, pvwOn ? "1" : "0"); } catch {}
+  refreshAll();
+});
+
+function renderPreview() {
+  const cid = previewCid();
+  const cam = cid ? cams.get(cid) : null;
+  const feed = cid ? feeds.get(cid) : null;
+  const stream = feed && feed.stream ? feed.stream : null;
+  if (pvwVideo.srcObject !== stream) {
+    pvwVideo.srcObject = stream;
+    if (stream) pvwVideo.play().catch(() => {});
+  }
+  pvwBox.classList.toggle("off", !cam);
+  pvwName.textContent = cam ? camTitle(cam) : "";
+  pvwEmpty.hidden = !!stream;
+  pvwEmpty.textContent = !pvwOn ? "Предпросмотр выключен: телефон начнёт передавать видео только в эфире"
+    : cam ? "Запускаем видео…"
+    : !cams.size ? "Нет подключённых камер"
+    : liveCid && selectedCid === liveCid ? "Выберите в списке следующую камеру"
+    : "Выберите камеру в списке";
 }
 
 function closeFeed(cid) {
@@ -614,6 +763,7 @@ function renderGrade(send) {
     document.querySelector(`[data-gv="${k}"]`).textContent = GRADE_FMT[k](grade[k]);
   });
   GLAZOK.applyGrade(video, grade);
+  GLAZOK.applyGrade(pvwVideo, grade);
   lastGradeMsg = Object.assign({ type: "grade" }, grade);
   if (send) {
     try { localStorage.setItem(GRADE_KEY, JSON.stringify(grade)); } catch {}
@@ -694,6 +844,7 @@ $("manual-off").addEventListener("click", () => {
 });
 
 function refreshAll() {
+  syncFeeds();
   renderManual();
   renderDevices();
   updateLiveBtn();
@@ -704,7 +855,22 @@ function refreshAll() {
 liveBtn.addEventListener("click", () => {
   const sel = cams.get(selectedCid);
   if (!sel) return;
-  if (liveCid === sel.cid) stopLive(); else startLive(sel.cid);
+  if (liveCid === sel.cid) stopLive(); else startLive(sel.cid, true);
+});
+
+/* Горячие клавиши: 1–9 — камера в предпросмотр, Enter — предпросмотр в эфир. */
+document.addEventListener("keydown", e => {
+  if (e.ctrlKey || e.metaKey || e.altKey || e.repeat || settingsDlg.open) return;
+  const t = e.target;
+  if (t && t.closest && t.closest("input, select, textarea, [contenteditable]")) return;
+  if (/^[1-9]$/.test(e.key)) {
+    const cam = Array.from(cams.values())[Number(e.key) - 1];
+    if (cam) { selectedCid = cam.cid; refreshAll(); }
+    e.preventDefault();
+  } else if (e.key === "Enter" && !(t && t.closest && t.closest("button"))) {
+    const sel = cams.get(selectedCid);
+    if (sel && sel.cid !== liveCid) { startLive(sel.cid, true); e.preventDefault(); }   // Enter никогда не останавливает эфир
+  }
 });
 
 /* ---------- Эфир: старт, стоп, переключение ---------- */
@@ -718,15 +884,20 @@ function sendTo(cam, message) {
  * Запускает эфир на телефоне cid. Если эфир уже идёт на другом телефоне — сначала
  * останавливаем его (команда go-idle + закрытие звонка), и только потом даём go-live новому.
  */
-function startLive(cid) {
+function startLive(cid, swap) {
   const cam = cams.get(cid);
   if (!cam || !cam.conn.open) { toast("Телефон недоступен"); return; }
   if (liveCid === cid && (activeStream || cameraCall)) return;
-  if (liveCid && liveCid !== cid) stopLive(true);
+  // swap: камера, бывшая в эфире, уходит в предпросмотр и продолжает передавать — можно мгновенно вернуться
+  const swapTo = swap && pvwOn && liveCid && liveCid !== cid && cams.has(liveCid) ? liveCid : null;
+  if (liveCid && liveCid !== cid) {
+    if (swapTo) selectedCid = swapTo;   // до stopLive: тогда wantsFeed оставит её звонок открытым
+    stopLive(true);
+  }
 
   clearTimeout(graceTimer);
   liveCid = cid;
-  selectedCid = cid;
+  selectedCid = swapTo || cid;
   applyCaps();                       // зум: берём возможности именно этой камеры
   feedViewers(cam);                  // Clean Output получает видео прямо с этого телефона
   const feed = feeds.get(cid);
@@ -748,8 +919,8 @@ function stopLive(silent) {
   const cam = cams.get(cid);
   liveCid = null;
   teardownMedia();
-  if (cam && camSlot(cam)) {
-    // у телефона своя камера Cam N — он продолжает передавать, только без зрителей Clean Output
+  if (cam && wantsFeed(cam)) {
+    // у телефона своя камера Cam N или он ушёл в предпросмотр — он продолжает передавать, только без зрителей Clean Output
     viewers.forEach(viewerId => sendTo(cam, { type: "viewer-remove", viewerId }));
   } else {
     if (cam) sendTo(cam, { type: "go-idle" });
@@ -769,10 +940,7 @@ function teardownMedia() {
   cameraCall = null;
   activeStream = null;
   video.srcObject = null;
-  stopStats();
-  quality.textContent = "—";
-  fps.textContent = "—";
-  routeEl.textContent = "—";
+  resetProgramStats();
   zoomRange.disabled = true;
   closeViewerCalls();
 }
@@ -947,6 +1115,9 @@ function handleCameraConn(conn, md) {
         if (data.hasBattery === false) cam.hasBattery = false;
         else if (typeof cam.battery === "number") cam.hasBattery = true;
         cam.charging = !!data.charging;
+        if (typeof cam.battery === "number" && !cam.charging && cam.battery <= 15) {
+          if (!cam.lowBatteryWarned) { cam.lowBatteryWarned = true; toast(camTitle(cam) + ": батарея " + Math.round(cam.battery) + "%"); }
+        } else if (cam.charging || cam.battery > 20) cam.lowBatteryWarned = false;
         refreshAll();
         break;
       case "caps":
@@ -993,6 +1164,8 @@ function registerCamera(conn, md) {
   if (cam && cam.conn !== conn) {
     const old = cam.conn;
     cam.conn = conn;
+    cam.tallySent = null;            // телефон переподключился (или обновил страницу) — состояние он забыл
+    cam.feedAsked = 0;
     try { old.close(); } catch {}
   }
 
@@ -1020,7 +1193,8 @@ function registerCamera(conn, md) {
     sendTo(cam, { type: "need-caps" });
     // телефон, который уже был в эфире, вернулся после обрыва — продолжаем эфир
     if (liveCid === cid) { clearTimeout(graceTimer); feedViewers(cam); sendTo(cam, { type: "go-live" }); }
-    else ensureFeed(cam);            // у телефона своя камера Cam N — пусть передаёт
+    else ensureFeed(cam);            // у телефона своя камера Cam N или он в предпросмотре — пусть передаёт
+    sendTallies();
   });
 
   refreshAll();
@@ -1091,7 +1265,7 @@ $("approve-no").addEventListener("click", () => {
 function handleIncoming(incoming) {
   const cid = incoming.metadata && incoming.metadata.cid;
   const cam = cid ? cams.get(cid) : null;
-  if (!cam || (cid !== liveCid && !camSlot(cam))) {
+  if (!cam || (cid !== liveCid && !wantsFeed(cam))) {
     try { incoming.close(); } catch {}
     if (cam) sendTo(cam, { type: "go-idle" });    // чтобы телефон не пытался дозвониться снова
     return;
@@ -1108,6 +1282,8 @@ function acceptCall(incoming, cid) {
   }
   const feed = { call: incoming, stream: null };
   feeds.set(cid, feed);
+  const cam = cams.get(cid);
+  if (cam) cam.feedAsked = 0;
   if (cid === liveCid) cameraCall = incoming;
   incoming.answer(undefined, { sdpTransform: GLAZOK.sdpHighBitrate(35000, 4000, 800) });
 
@@ -1128,10 +1304,7 @@ function acceptCall(incoming, cid) {
     cameraCall = null;
     activeStream = null;
     video.srcObject = null;
-    stopStats();
-    quality.textContent = "—";
-    fps.textContent = "—";
-    routeEl.textContent = "—";
+    resetProgramStats();
     zoomRange.disabled = true;
     closeViewerCalls();
     if (liveCid === cid) startGrace();   // телефон сам попробует дозвониться снова
@@ -1155,7 +1328,7 @@ function attachProgram(cid) {
   activeStream = feed.stream;
   video.srcObject = feed.stream;
   video.play().catch(() => {});
-  startStats(feed.call);
+  showProgramStats();
   updateVideoInfo();
   zoomRange.disabled = false;
   feedViewers(cam0());              // старые телефоны без прямой отдачи: пересылаем через монитор
@@ -1213,32 +1386,60 @@ function callViewer(viewerId) {
 
 /* ---------- Статистика приёма ---------- */
 
-function startStats(call) {
-  stopStats();
-  prevBytes = null;
-  statsTimer = setInterval(async () => {
-    const pc = call.peerConnection;
-    if (!pc || cameraCall !== call) return;
+/* Раз в 2 секунды опрашиваем все принятые видеопотоки (эфир, предпросмотр, Cam N):
+   кадры/с, битрейт, маршрут. Из этого строятся статистика эфира и предупреждения в списке камер. */
+async function pollHealth() {
+  for (const [cid, feed] of Array.from(feeds)) {
+    const pc = feed.call && feed.call.peerConnection;
+    if (!pc || !feed.stream) continue;
     try {
       const reports = await pc.getStats();
+      let h = health.get(cid);
+      if (!h || h.pc !== pc) h = { pc };          // новый звонок — счётчики байтов начинаются заново
       reports.forEach(r => {
-        if (r.type === "inbound-rtp" && r.kind === "video") {
-          if (typeof r.framesPerSecond === "number") fps.textContent = Math.round(r.framesPerSecond);
-          if (prevBytes !== null) {
-            const kbps = (r.bytesReceived - prevBytes.bytes) * 8 / ((r.timestamp - prevBytes.ts) / 1000) / 1000;
-            if (isFinite(kbps) && kbps >= 0) updateVideoInfo(kbps >= 1000 ? (kbps / 1000).toFixed(1) + " Mbps" : Math.round(kbps) + " Kbps");
-          }
-          prevBytes = { bytes: r.bytesReceived, ts: r.timestamp };
+        if (r.type !== "inbound-rtp" || r.kind !== "video") return;
+        h.fps = typeof r.framesPerSecond === "number" ? r.framesPerSecond : (h.bytes != null ? 0 : undefined);
+        if (h.bytes != null && r.timestamp > h.ts) {
+          const kbps = (r.bytesReceived - h.bytes) * 8 / (r.timestamp - h.ts);   // байты·8 / мс = кбит/с
+          h.kbps = isFinite(kbps) && kbps >= 0 ? kbps : undefined;
         }
+        const got = Number(r.packetsReceived) || 0, lost = Number(r.packetsLost) || 0;
+        if (h.got != null) {
+          const dGot = got - h.got, dLost = lost - h.lost;
+          h.loss = dGot + dLost > 0 && dLost >= 0 ? 100 * dLost / (dGot + dLost) : 0;
+        }
+        h.got = got;
+        h.lost = lost;
+        h.bytes = r.bytesReceived;
+        h.ts = r.timestamp;
       });
-      const route = await GLAZOK.routeType(pc);
-      if (route && cameraCall === call) routeEl.textContent = GLAZOK.routeLabel(route);
+      h.route = await GLAZOK.routeType(pc);
+      if (feeds.get(cid) === feed) health.set(cid, h);
     } catch {}
-  }, 2000);
+  }
+  health.forEach((_, cid) => { if (!feeds.has(cid)) health.delete(cid); });
+  showProgramStats();
+  renderDevices(true);
+}
+setInterval(pollHealth, 2000);
+
+function showProgramStats() {
+  const h = liveCid && activeStream ? health.get(liveCid) : null;
+  const chip = $("fps-chip");
+  if (!h) { chip.className = "chip"; return; }
+  if (typeof h.fps === "number") {
+    fps.textContent = Math.round(h.fps);
+    chip.className = "chip" + (h.fps < 8 ? " bad" : h.fps < 15 ? " warn" : "");
+  }
+  if (typeof h.kbps === "number") updateVideoInfo(h.kbps >= 1000 ? (h.kbps / 1000).toFixed(1) + " Mbps" : Math.round(h.kbps) + " Kbps");
+  if (h.route) routeEl.textContent = GLAZOK.routeLabel(h.route);
 }
 
-function stopStats() {
-  if (statsTimer) { clearInterval(statsTimer); statsTimer = null; }
+function resetProgramStats() {
+  quality.textContent = "—";
+  fps.textContent = "—";
+  routeEl.textContent = "—";
+  $("fps-chip").className = "chip";
 }
 
 function fitBox() {
@@ -1586,7 +1787,6 @@ roomCode.addEventListener("click", copyRoom);
 window.addEventListener("online", () => { if (peer && peer.disconnected) { failCount = 0; scheduleReconnect(); } });
 
 window.addEventListener("beforeunload", () => {
-  stopStats();
   destroyPeer();
 });
 

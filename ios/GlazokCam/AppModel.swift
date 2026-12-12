@@ -20,6 +20,8 @@ final class AppModel: NSObject, ObservableObject, PeerSignalingDelegate {
     @Published var statusText = "ПОДКЛЮЧЕНИЕ"
     @Published var statusKind: StatusKind = .warning
     @Published var standby = false
+    /// Tally от монитора: "program" — в эфире, "preview" — в предпросмотре, "off"; "" — монитор без tally
+    @Published var tally = ""
     @Published var qualityText = "—"
     @Published var iceNote = ""
     @Published var toast: String?
@@ -142,6 +144,7 @@ final class AppModel: NSObject, ObservableObject, PeerSignalingDelegate {
         stopping = false
         denied = false
         wantLive = false
+        tally = ""
         retry = 0
 
         AVCaptureDevice.requestAccess(for: .video) { granted in
@@ -178,6 +181,7 @@ final class AppModel: NSObject, ObservableObject, PeerSignalingDelegate {
         sendCtrl(["type": "bye"])
         stopping = true
         wantLive = false
+        tally = ""
         redialWork?.cancel()
         linkTimer?.invalidate(); linkTimer = nil
         statusTimer?.invalidate(); statusTimer = nil
@@ -282,6 +286,7 @@ final class AppModel: NSObject, ObservableObject, PeerSignalingDelegate {
             guard self.ctrl === link else { return }
             self.ctrl = nil
             self.statusTimer?.invalidate()
+            self.tally = ""          // без связи с монитором неизвестно, в эфире ли мы
             if self.stopping || self.denied { return }
             if !self.wantLive { self.setStatus("ПОДКЛЮЧЕНИЕ К МОНИТОРУ", .warning) }
             self.scheduleRedial()
@@ -309,6 +314,12 @@ final class AppModel: NSObject, ObservableObject, PeerSignalingDelegate {
             if let id = data["viewerId"] as? String { viewerIds.insert(id); if wantLive { callViewer(id) } }
         case "viewer-remove":
             if let id = data["viewerId"] as? String { viewerIds.remove(id); closeViewerCall(id) }
+        case "tally":
+            if let state = data["state"] as? String, ["program", "preview", "off"].contains(state) {
+                if state == "program" && tally != "program" { UINotificationFeedbackGenerator().notificationOccurred(.warning) }
+                tally = state
+                if wantLive, call?.isOpen ?? false { setLiveStatus() }
+            }
         case "go-idle":
             wantLive = false
             redialWork?.cancel()
@@ -409,7 +420,7 @@ final class AppModel: NSObject, ObservableObject, PeerSignalingDelegate {
             guard let self = self, let link = link, self.call === link else { return }
             self.retry = 0
             link.applyEncoding(maxBitrate: self.bitrate, maxFramerate: self.fps)
-            self.setStatus("В ЭФИРЕ", .live)
+            self.setLiveStatus()
             self.standby = false
             self.updateQuality()
             self.sendStatus()
@@ -670,6 +681,15 @@ final class AppModel: NSObject, ObservableObject, PeerSignalingDelegate {
     }
 
     // MARK: - Вспомогательное
+
+    /// Статус во время передачи: монитор с tally сообщает, эфир это или только предпросмотр.
+    private func setLiveStatus() {
+        switch tally {
+        case "preview": setStatus("ПРЕДПРОСМОТР", .ok)
+        case "off": setStatus("ПЕРЕДАЧА В OBS/vMix", .ok)
+        default: setStatus("В ЭФИРЕ", .live)
+        }
+    }
 
     func setStatus(_ text: String, _ kind: StatusKind) {
         statusText = text

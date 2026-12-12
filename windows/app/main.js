@@ -80,6 +80,39 @@ app.on("second-instance", () => {
   if (win) { if (win.isMinimized()) win.restore(); win.focus(); }
 });
 
+/* Автообновление из GitHub Releases (см. windows/README.md → «Выпуск новой версии»).
+   Пульт и так загружается с GitHub Pages свежим; обновляется оболочка: драйвер камер и сама программа.
+   Обновление скачивается в фоне и ставится при выходе — эфир оно не прерывает, если не нажать «Перезапустить». */
+function setupUpdates(win) {
+  if (!app.isPackaged) return;
+  let autoUpdater;
+  try { ({ autoUpdater } = require("electron-updater")); }
+  catch (error) { console.warn("electron-updater недоступен:", error.message); return; }
+  autoUpdater.autoDownload = true;
+  autoUpdater.autoInstallOnAppQuit = true;
+  autoUpdater.on("error", error => console.warn("Обновление не удалось:", error && error.message));
+  let asked = false;
+  autoUpdater.on("update-downloaded", async info => {
+    if (asked || win.isDestroyed()) return;
+    asked = true;
+    const { response } = await dialog.showMessageBox(win, {
+      type: "info",
+      title: "Glazok Studio",
+      message: "Загружена новая версия " + info.version,
+      detail: "Она установится автоматически, когда вы закроете программу.\n" +
+        "«Перезапустить сейчас» на несколько секунд прервёт камеры Glazok в OBS/vMix.",
+      buttons: ["Позже", "Перезапустить сейчас"],
+      defaultId: 0,
+      cancelId: 0,
+      noLink: true,
+    });
+    if (response === 1) autoUpdater.quitAndInstall(true, true);
+  });
+  const check = () => autoUpdater.checkForUpdates().catch(error => console.warn("Проверка обновлений:", error && error.message));
+  setTimeout(check, 10000);                      // не мешаем запуску
+  setInterval(check, 6 * 60 * 60 * 1000);
+}
+
 app.whenReady().then(() => {
   Menu.setApplicationMenu(null);
   try {
@@ -87,7 +120,7 @@ app.whenReady().then(() => {
   } catch (error) {
     dialog.showErrorBox("Glazok Studio", "Не удалось установить виртуальные камеры:\n" + error.message);
   }
-  createWindow();
+  setupUpdates(createWindow());
 });
 
 app.on("window-all-closed", () => app.quit());
