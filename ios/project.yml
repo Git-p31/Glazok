@@ -35,7 +35,7 @@ targets:
         INFOPLIST_FILE: GlazokCam/Info.plist
         GENERATE_INFOPLIST_FILE: NO
         CODE_SIGN_STYLE: Automatic
-        ASSETCATALOG_COMPILER_APPICON_NAME: ""
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
     info:
       path: GlazokCam/Info.plist
       properties:

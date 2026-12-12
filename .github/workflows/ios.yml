@@ -1,5 +1,8 @@
-# Сборка приложения Glazok для iPhone без Mac: GitHub собирает неподписанный .ipa,
-# его скачивают из Actions → артефакт «Glazok-iOS» и ставят на телефон через Sideloadly (см. ios/README.md).
+# Сборка приложения Glazok для iPhone без Mac: GitHub собирает неподписанный .ipa.
+# Любой push: .ipa — Actions → артефакт «Glazok-iOS».
+# Push в main: ещё и публикация в релиз «ios-latest» (постоянные ссылки):
+#   Glazok.ipa — для Sideloadly, apps.json — источник для SideStore, из него приложение ставится и обновляется.
+# Подробно — ios/README.md.
 name: iOS app
 
 on:
@@ -9,12 +12,24 @@ on:
       - ".github/workflows/ios.yml"
   workflow_dispatch:
 
+permissions:
+  contents: write   # публикация в релиз ios-latest
+
+env:
+  RELEASE_TAG: ios-latest
+
 jobs:
   build:
     runs-on: macos-15
     timeout-minutes: 40
     steps:
       - uses: actions/checkout@v4
+
+      - name: Version
+        run: |
+          # Номер сборки растёт с каждым запуском — по нему SideStore понимает, что есть обновление.
+          echo "BUILD=${{ github.run_number }}" >> "$GITHUB_ENV"
+          echo "VERSION=1.0.${{ github.run_number }}" >> "$GITHUB_ENV"
 
       - name: Install XcodeGen
         run: brew install xcodegen
@@ -34,6 +49,7 @@ jobs:
             -sdk iphoneos \
             -destination "generic/platform=iOS" \
             -derivedDataPath build \
+            MARKETING_VERSION="$VERSION" CURRENT_PROJECT_VERSION="$BUILD" \
             CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" \
             build | tee build.log | grep -E "error:|warning: .*deprecated|BUILD (SUCCEEDED|FAILED)" || true
           test -d build/Build/Products/Release-iphoneos/Glazok.app
@@ -50,6 +66,78 @@ jobs:
           name: Glazok-iOS
           path: ios/out/Glazok.ipa
           if-no-files-found: error
+
+      - name: Publish to release ios-latest + SideStore source
+        if: github.ref == 'refs/heads/main'
+        working-directory: ios/out
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          repo="${{ github.repository }}"
+          base="https://github.com/$repo/releases/download/$RELEASE_TAG"
+          ipa="Glazok-$VERSION.ipa"
+          cp Glazok.ipa "$ipa"
+
+          if ! gh release view "$RELEASE_TAG" -R "$repo" >/dev/null 2>&1; then
+            # prerelease и не «latest»: Glazok Studio для Windows обновляется из последнего обычного релиза.
+            gh release create "$RELEASE_TAG" -R "$repo" --target "$GITHUB_SHA" --prerelease --latest=false \
+              --title "Glazok для iPhone" \
+              --notes "Приложение Glazok для iPhone. Установка — ios/README.md. Источник SideStore: $base/apps.json"
+          fi
+
+          size=$(stat -f%z "$ipa")
+          date=$(date -u +%Y-%m-%dT%H:%M:%SZ)
+          icon="https://raw.githubusercontent.com/$repo/${{ github.sha }}/ios/GlazokCam/Assets.xcassets/AppIcon.appiconset/AppIcon.png"
+          cat > apps.json <<EOF
+          {
+            "name": "Glazok",
+            "identifier": "app.glazok.source",
+            "subtitle": "Телефон как камера для Glazok Studio",
+            "iconURL": "$icon",
+            "website": "https://github.com/$repo",
+            "tintColor": "#ff6b4a",
+            "apps": [
+              {
+                "name": "Glazok",
+                "bundleIdentifier": "app.glazok.camera",
+                "developerName": "Glazok",
+                "subtitle": "Камера для Glazok Studio",
+                "localizedDescription": "Камера iPhone для монитора Glazok: фокус по точке, ручные настройки, объективы, эфир в OBS/vMix.",
+                "iconURL": "$icon",
+                "tintColor": "#ff6b4a",
+                "category": "photo-video",
+                "versions": [
+                  {
+                    "version": "$VERSION",
+                    "buildVersion": "$BUILD",
+                    "date": "$date",
+                    "size": $size,
+                    "downloadURL": "$base/$ipa",
+                    "minOSVersion": "15.0",
+                    "localizedDescription": "Сборка $VERSION (${GITHUB_SHA:0:7})"
+                  }
+                ],
+                "appPermissions": {
+                  "entitlements": [],
+                  "privacy": {
+                    "NSCameraUsageDescription": "Камера нужна, чтобы передавать видео на монитор Glazok.",
+                    "NSMicrophoneUsageDescription": "Микрофон нужен, если вы включили звук в трансляции."
+                  }
+                }
+              }
+            ],
+            "news": []
+          }
+          EOF
+          python3 -m json.tool apps.json >/dev/null
+
+          gh release upload "$RELEASE_TAG" -R "$repo" --clobber "$ipa" Glazok.ipa apps.json
+          # Старые версии больше не нужны.
+          gh release view "$RELEASE_TAG" -R "$repo" --json assets -q '.assets[].name' \
+            | grep -E '^Glazok-.*\.ipa$' | grep -vx "$ipa" \
+            | while read -r old; do gh release delete-asset "$RELEASE_TAG" "$old" -R "$repo" -y; done
+          echo "SideStore: $base/apps.json"
 
       - uses: actions/upload-artifact@v4
         if: always()
