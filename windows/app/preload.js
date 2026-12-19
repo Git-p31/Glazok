@@ -4,9 +4,16 @@
 // (<video data-glazok-slot="N">) — в «Glazok Cam N».
 const { contextBridge } = require("electron");
 const { VCamWriter, FMT_BGRA, FMT_RGBA, MAX_W, MAX_H } = require("./vcam");
+const { NdiSender, ndiStatus } = require("./ndi");
 
 const SLOTS = 4;   // Cam 1..4; 0 — Program
-contextBridge.exposeInMainWorld("glazokStudio", { slots: SLOTS, version: require("./package.json").version });
+const NDI = ndiStatus();
+if (!NDI.available) console.warn("[Glazok Studio] " + NDI.error);
+contextBridge.exposeInMainWorld("glazokStudio", {
+  slots: SLOTS,
+  version: require("./package.json").version,
+  ndi: { available: NDI.available, error: NDI.error },
+});
 
 class Output {
   constructor(index) {
@@ -23,6 +30,33 @@ class Output {
     this.info = "";
     try { this.writer = new VCamWriter(index); }
     catch (error) { this.writer = null; console.error("[Glazok Studio] камера " + this.name + " недоступна:", error); }
+    // NDI-источник «ИМЯ-ПК (Glazok Program)» / «(Glazok Cam N)»; кадры уходят, только когда кто-то подключён
+    this.ndi = NDI.available ? new NdiSender("Glazok " + this.name) : null;
+    if (this.ndi && !this.ndi.ok) this.ndi = null;
+    this.ndiCanvas = null;
+    this.ndiCtx = null;
+  }
+
+  /* NDI ждёт уже повёрнутый кадр. Без поворота — копия буфера BGRA, с поворотом — рисуем через canvas.
+     Не ждём сжатия: пока NDI занят предыдущим кадром, этот пропускаем — виртуальная камера не тормозит. */
+  sendNdi(frame, pixels, w, h, rotation, rgba) {
+    if (!this.ndi || !this.ndi.hasReceivers() || this.ndi.busy) return;
+    const fps = this.pump && this.pump.fps || 30;
+    if (!rotation) {
+      const len = w * h * 4;
+      if (!this.ndiBuf || this.ndiBuf.byteLength < len) this.ndiBuf = new Uint8Array(len);
+      this.ndiBuf.set(pixels.subarray(0, len));
+      this.ndi.send(this.ndiBuf, w, h, rgba, fps);
+      return;
+    }
+    const dw = frame.displayWidth, dh = frame.displayHeight;
+    if (!this.ndiCanvas || this.ndiCanvas.width !== dw || this.ndiCanvas.height !== dh) {
+      this.ndiCanvas = new OffscreenCanvas(dw, dh);
+      this.ndiCtx = this.ndiCanvas.getContext("2d", { willReadFrequently: true });
+    }
+    this.ndiCtx.drawImage(frame, 0, 0, dw, dh);
+    const data = this.ndiCtx.getImageData(0, 0, dw, dh).data;
+    this.ndi.send(new Uint8Array(data.buffer, data.byteOffset, data.byteLength), dw, dh, true, fps);
   }
 
   async send(frame) {
@@ -34,7 +68,8 @@ class Output {
       try {
         if (this.buffer.byteLength < w * h * 4) this.buffer = new Uint8Array(w * h * 4);
         await frame.copyTo(this.buffer, { format: "BGRA" });
-        this.writer.write(this.buffer, w, h, FMT_BGRA, rotation);
+        if (this.writer) this.writer.write(this.buffer, w, h, FMT_BGRA, rotation);
+        this.sendNdi(frame, this.buffer, w, h, rotation, false);
         this.info = rotation === 90 || rotation === 270 ? h + "×" + w : w + "×" + h;
         return;
       } catch (error) {
@@ -50,7 +85,9 @@ class Output {
     }
     this.ctx.drawImage(frame, 0, 0, dw, dh);
     const data = this.ctx.getImageData(0, 0, dw, dh).data;
-    this.writer.write(new Uint8Array(data.buffer, data.byteOffset, data.byteLength), dw, dh, FMT_RGBA, 0);
+    const px = new Uint8Array(data.buffer, data.byteOffset, data.byteLength);
+    if (this.writer) this.writer.write(px, dw, dh, FMT_RGBA, 0);
+    if (this.ndi && this.ndi.hasReceivers() && !this.ndi.busy) this.ndi.send(px.slice(), dw, dh, true, this.pump && this.pump.fps || 30);
     this.info = dw + "×" + dh;
   }
 
@@ -66,7 +103,9 @@ class Output {
   async start(sourceTrack) {
     const track = sourceTrack.clone();
     const reader = new MediaStreamTrackProcessor({ track }).readable.getReader();
-    const p = { id: sourceTrack.id, track, reader, stopped: false };
+    let fps = 30;
+    try { fps = Number(sourceTrack.getSettings().frameRate) || 30; } catch {}
+    const p = { id: sourceTrack.id, track, reader, stopped: false, fps };
     this.pump = p;
     while (!p.stopped) {
       let result;
@@ -85,7 +124,7 @@ class Output {
   }
 
   watch() {
-    if (!this.writer) return;
+    if (!this.writer && !this.ndi) return;
     const video = document.querySelector(this.selector);
     const stream = video && video.srcObject;
     const track = stream && typeof stream.getVideoTracks === "function" ? stream.getVideoTracks()[0] : null;
@@ -105,6 +144,7 @@ class Output {
   close() {
     this.stop();
     if (this.writer) this.writer.close();
+    if (this.ndi) this.ndi.close();
   }
 }
 
@@ -123,10 +163,12 @@ function updateBadge() {
   const lines = [];
   outputs.forEach(o => {
     const fps = o.fps();
-    if (!o.writer) { if (o.index === 0) lines.push("Камера Glazok Program недоступна"); return; }
-    if (fps > 0) lines.push("● Glazok " + o.name + ": " + o.info + ", " + Math.round(fps) + " к/с");
+    if (!o.writer && !o.ndi) { if (o.index === 0) lines.push("Камера Glazok Program недоступна"); return; }
+    const ndi = o.ndi && o.ndi.receivers > 0 ? " · NDI: " + o.ndi.receivers : "";
+    if (fps > 0) lines.push("● Glazok " + o.name + ": " + o.info + ", " + Math.round(fps) + " к/с" + ndi);
     else if (o.index === 0) lines.push("○ Glazok Program: нет эфира");
   });
+  if (!NDI.available) lines.push("NDI выкл: " + NDI.error);
   badge.textContent = lines.join("\n");
   badge.style.color = lines.some(l => l.startsWith("●")) ? "#7ee2a0" : "#e8ecf4";
 }

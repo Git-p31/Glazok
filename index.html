@@ -664,6 +664,56 @@ function updateLocalQuality() {
   const h = cameraVideo.videoHeight || settings.height || 0;
   const fps = settings.frameRate || 0;
   if (w && h) qualityInfo.textContent = `${w}×${h} • ${Math.round(fps)} FPS • ${LEVELS[state.currentLevel].name}`;
+  sendVideoState();
+}
+
+/* ---------- Разрешение и частота: выбор на телефоне или с монитора ---------- */
+const QUALITY_KEY = "glazok_quality";
+const RES_OPTIONS = [480, 720, 1080, 1440, 2160];
+const FPS_OPTIONS = [30, 60];
+
+function sendVideoState() {
+  const s = state.videoTrack ? state.videoTrack.getSettings() : {};
+  const w = cameraVideo.videoWidth || s.width || 0, h = cameraVideo.videoHeight || s.height || 0;
+  sendCtrl({
+    type: "video",
+    res: Number(resSelect.value), fps: Number(fpsSelect.value) >= 60 ? 60 : 30,
+    resOptions: RES_OPTIONS, fpsOptions: FPS_OPTIONS,
+    actual: { w, h, fps: Math.round(s.frameRate || 0), level: LEVELS[state.currentLevel].name }
+  });
+}
+
+/* Команда с монитора: пробуем перенастроить камеру на ходу, не получилось — перезапускаем её. */
+async function setVideoQuality(res, fps) {
+  if (!RES_OPTIONS.includes(res) || !FPS_OPTIONS.includes(fps)) return;
+  resSelect.value = String(res);
+  fpsSelect.value = String(fps);
+  try { localStorage.setItem(QUALITY_KEY, JSON.stringify({ res, fps })); } catch {}
+  state.fpsCap = fps;
+  state.maxLevel = levelIndex(res, fps);
+  state.currentLevel = state.maxLevel;
+  if (!state.videoTrack || state.switching) { sendVideoState(); return; }
+  state.switching = true;
+  try {
+    const want = { width: { ideal: Math.round(res * 16 / 9) }, height: { ideal: res }, frameRate: { ideal: fps } };
+    let ok = false;
+    try {
+      await state.videoTrack.applyConstraints(want);
+      const s = state.videoTrack.getSettings();
+      ok = Math.abs(Math.min(s.width, s.height) - res) <= 8 && Math.abs((s.frameRate || fps) - fps) <= 3;
+    } catch {}
+    if (!ok) await swapCamera();
+    else { setTimeout(manualAfterStream, 300); }
+    capLevelToCapture();
+    await applyEncoding(state.currentLevel);
+    toast("Качество с монитора: " + res + "p " + fps + " FPS");
+  } catch (error) {
+    console.error("video quality:", error);
+    toast(describeError(error));
+  } finally {
+    state.switching = false;
+    setTimeout(updateLocalQuality, 500);
+  }
 }
 
 async function requestWakeLock() {
@@ -1124,6 +1174,7 @@ function openControl() {
     sendCaps();
     sendManual();
     sendFocus();
+    sendVideoState();
     startStatusTimer();
     if (state.wantLive && !state.connected) makeCall(); else showStandby();
   });
@@ -1192,6 +1243,10 @@ function onCtrlData(data) {
       sendManual();
       sendCaps();
       sendStatus();
+      sendVideoState();
+      break;
+    case "video-set":
+      setVideoQuality(Number(data.res), Number(data.fps));
       break;
     case "denied":
       state.denied = true;
@@ -1241,6 +1296,7 @@ async function connectCamera() {
   state.maxLevel = levelIndex(Number(resSelect.value), state.fpsCap);
   state.currentLevel = state.maxLevel;
   state.priority = prioritySelect.value;
+  try { localStorage.setItem(QUALITY_KEY, JSON.stringify({ res: Number(resSelect.value), fps: state.fpsCap })); } catch {}
   state.customName = deviceNameInput.value.trim().slice(0, 40);
   try { localStorage.setItem("glazok_device_name", state.customName); } catch {}
 
@@ -1764,6 +1820,11 @@ window.addEventListener("DOMContentLoaded", () => {
   GLAZOK.initIce();   // заранее запрашиваем TURN, пока пользователь вводит код
   initBattery();
   try { deviceNameInput.value = localStorage.getItem("glazok_device_name") || ""; } catch {}
+  try {   // качество, выбранное в прошлый раз (в том числе с монитора)
+    const q = JSON.parse(localStorage.getItem(QUALITY_KEY) || "null");
+    if (q && RES_OPTIONS.includes(q.res)) resSelect.value = String(q.res);
+    if (q && FPS_OPTIONS.includes(q.fps)) fpsSelect.value = String(q.fps);
+  } catch {}
   state.modelReady = GLAZOK.detectModel().then(model => {
     state.model = model;
     if (model) deviceNameInput.placeholder = model + " (определено автоматически)";

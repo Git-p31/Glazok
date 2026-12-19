@@ -271,7 +271,7 @@ final class AppModel: NSObject, ObservableObject, PeerSignalingDelegate {
         link.onOpen = { [weak self, weak link] in
             guard let self = self, let link = link, self.ctrl === link else { return }
             self.retry = 0
-            self.sendStatus(); self.sendCaps(); self.sendManual(); self.sendFocus()
+            self.sendStatus(); self.sendCaps(); self.sendManual(); self.sendFocus(); self.sendVideo()
             self.statusTimer?.invalidate()
             self.statusTimer = Timer.scheduledTimer(withTimeInterval: 4, repeats: true) { [weak self] _ in self?.sendStatus() }
             if self.wantLive, !(self.call?.isOpen ?? false) { self.makeCall() } else { self.showStandby() }
@@ -337,7 +337,9 @@ final class AppModel: NSObject, ObservableObject, PeerSignalingDelegate {
                 focus(devicePoint: p, layerPoint: previewLayer?.layerPointConverted(fromCaptureDevicePoint: p))
             }
         case "need-caps":
-            sendFocus(); sendManual(); sendCaps(); sendStatus()
+            sendFocus(); sendManual(); sendCaps(); sendStatus(); sendVideo()
+        case "video-set":
+            if let r = (data["res"] as? NSNumber)?.intValue, let f = (data["fps"] as? NSNumber)?.intValue { setVideoQuality(res: r, fps: f) }
         case "denied":
             denied = true
             wantLive = false
@@ -372,6 +374,40 @@ final class AppModel: NSObject, ObservableObject, PeerSignalingDelegate {
     private func sendFocus() {
         let p = lastFocusDevicePoint.map { camera.framePoint(fromDevice: $0) } ?? CGPoint(x: 0.5, y: 0.5)
         sendCtrl(["type": "focus-state", "supported": camera.focusPointSupported, "set": focusSet, "x": p.x, "y": p.y])
+    }
+
+    static let resOptions = [720, 1080, 2160]
+    static let fpsOptions = [24, 25, 30, 50, 60]
+
+    /// Разрешение и частота для монитора: что выбрано и что камера отдаёт на самом деле.
+    private func sendVideo() {
+        var actual: [String: Any] = ["fps": camera.device != nil ? camera.targetFps : 0]
+        if let dev = camera.device {
+            let d = CMVideoFormatDescriptionGetDimensions(dev.activeFormat.formatDescription)
+            actual["w"] = Int(d.width); actual["h"] = Int(d.height)
+        }
+        sendCtrl(["type": "video", "res": resolution, "fps": fps,
+                  "resOptions": Self.resOptions, "fpsOptions": Self.fpsOptions, "actual": actual])
+    }
+
+    /// Команда с монитора: перезапускаем камеру с новым форматом (объектив и сторона те же).
+    func setVideoQuality(res: Int, fps newFps: Int) {
+        guard Self.resOptions.contains(res), Self.fpsOptions.contains(newFps) else { return }
+        resolution = res
+        fps = newFps
+        UserDefaults.standard.set(res, forKey: "resolution")
+        UserDefaults.standard.set(newFps, forKey: "fps")
+        guard screen == .camera, camera.device != nil, !busy else { sendVideo(); return }
+        busy = true
+        let position = camera.position, lens = currentLens
+        camera.stop {
+            self.startCamera(position: position, lens: lens) { _ in
+                self.busy = false
+                self.call?.applyEncoding(maxBitrate: self.bitrate, maxFramerate: self.fps)
+                self.viewerCalls.values.forEach { $0.applyEncoding(maxBitrate: 15_000_000, maxFramerate: max(60, self.fps)) }
+                self.show("Качество с монитора: \(res)p \(newFps) FPS")
+            }
+        }
     }
 
     private var manualSendWork: DispatchWorkItem?
@@ -469,10 +505,10 @@ final class AppModel: NSObject, ObservableObject, PeerSignalingDelegate {
     }
 
     private var bitrate: Int {
-        switch (resolution, fps >= 60) {
+        switch (resolution, fps >= 50) {
         case (2160, true): return 35_000_000
         case (2160, false): return 25_000_000
-        case (1440, _): return fps >= 60 ? 18_000_000 : 13_000_000
+        case (1440, _): return fps >= 50 ? 18_000_000 : 13_000_000
         case (1080, true): return 10_000_000
         case (1080, false): return 7_000_000
         case (720, true): return 4_500_000
@@ -555,6 +591,7 @@ final class AppModel: NSObject, ObservableObject, PeerSignalingDelegate {
         manualCaps = camera.manualCaps()
         updateQuality()
         applyManual()
+        sendVideo()
         if focusSet, let p = lastFocusDevicePoint, !(manualOn && manualVals["fo"] != nil) { camera.focus(at: p) }
         sendCaps(); sendManual(); sendFocus()
     }

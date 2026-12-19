@@ -60,8 +60,11 @@ struct ConnectView: View {
                     }
                     .pickerStyle(.segmented)
                     Picker("Частота", selection: $model.fps) {
-                        Text("30 FPS").tag(30)
-                        Text("60 FPS").tag(60)
+                        Text("24").tag(24)
+                        Text("25").tag(25)
+                        Text("30").tag(30)
+                        Text("50").tag(50)
+                        Text("60").tag(60)
                     }
                     .pickerStyle(.segmented)
                     Toggle("Звук с микрофона", isOn: $model.audioOn)
