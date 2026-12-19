@@ -5,6 +5,16 @@
 const { contextBridge } = require("electron");
 const { VCamWriter, FMT_BGRA, FMT_RGBA, MAX_W, MAX_H } = require("./vcam");
 const { NdiSender, ndiStatus } = require("./ndi");
+const { GradeGL, parseGrade } = require("./grade");
+
+// Один WebGL на все выходы: коррекция картинки с пульта (data-glazok-grade на <video>)
+let gradeGL = null, gradeBroken = false;
+function gradeRenderer() {
+  if (gradeGL || gradeBroken) return gradeGL;
+  try { gradeGL = new GradeGL(); }
+  catch (error) { gradeBroken = true; console.error("[Glazok Studio] коррекция для OBS/vMix/NDI недоступна:", error); }
+  return gradeGL;
+}
 
 const SLOTS = 4;   // Cam 1..4; 0 — Program
 const NDI = ndiStatus();
@@ -59,10 +69,44 @@ class Output {
     this.ndi.send(new Uint8Array(data.buffer, data.byteOffset, data.byteLength), dw, dh, true, fps);
   }
 
+  /* Коррекция для этого выхода: пульт пишет её в data-glazok-grade своего <video>. */
+  grade() {
+    const text = this.video ? this.video.dataset.glazokGrade || "" : "";
+    if (text !== this.gradeText) { this.gradeText = text; this.gradeValue = parseGrade(text); }
+    return this.gradeValue;
+  }
+
+  /* Кадр с коррекцией: на видеокарте, результат уже повёрнут (поворот делает canvas). */
+  sendGraded(frame, g) {
+    const gl = gradeRenderer();
+    if (!gl) return false;
+    const rotation = Number(frame.rotation) || 0;
+    const w = frame.displayWidth, h = frame.displayHeight;
+    if (!w || !h || w > MAX_W || h > MAX_H) return true;
+    let source = frame;
+    if (rotation) {
+      if (!this.rotCanvas || this.rotCanvas.width !== w || this.rotCanvas.height !== h) {
+        this.rotCanvas = new OffscreenCanvas(w, h);
+        this.rotCtx = this.rotCanvas.getContext("2d");
+      }
+      this.rotCtx.drawImage(frame, 0, 0, w, h);
+      source = this.rotCanvas;
+    }
+    if (this.buffer.byteLength < w * h * 4) this.buffer = new Uint8Array(w * h * 4);
+    const out = this.buffer.subarray(0, w * h * 4);
+    gl.render(source, w, h, g, out);
+    if (this.writer) this.writer.write(out, w, h, FMT_RGBA, 0);
+    this.sendNdi(frame, out, w, h, 0, true);
+    this.info = w + "×" + h + " · коррекция";
+    return true;
+  }
+
   async send(frame) {
     const rect = frame.visibleRect || { width: frame.displayWidth, height: frame.displayHeight };
     const w = rect.width, h = rect.height;
     if (!w || !h || w > MAX_W || h > MAX_H) return;
+    const g = this.grade();
+    if (g && this.sendGraded(frame, g)) return;
     const rotation = Number(frame.rotation) || 0;
     if (this.useCopyTo) {
       try {
@@ -126,6 +170,7 @@ class Output {
   watch() {
     if (!this.writer && !this.ndi) return;
     const video = document.querySelector(this.selector);
+    this.video = video;
     const stream = video && video.srcObject;
     const track = stream && typeof stream.getVideoTracks === "function" ? stream.getVideoTracks()[0] : null;
     const liveId = track && track.readyState === "live" ? track.id : null;

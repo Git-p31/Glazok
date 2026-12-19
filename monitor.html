@@ -720,6 +720,7 @@ function renderSlotOutputs() {
     const feed = cid ? feeds.get(cid) : null;
     const stream = feed && feed.stream ? feed.stream : null;
     if (el.srcObject !== stream) el.srcObject = stream;
+    el.dataset.glazokGrade = JSON.stringify(gradeOf(cid));
   }
 }
 
@@ -810,6 +811,15 @@ const GRADE_FMT = {
 function applyGrades() {
   GLAZOK.applyGrade(video, gradeOf(liveCid));
   GLAZOK.applyGrade(pvwVideo, gradeOf(previewCid()));
+  // Glazok Studio берёт коррекцию отсюда и накладывает её на виртуальные камеры и NDI
+  if (STUDIO) {
+    video.dataset.glazokGrade = JSON.stringify(gradeOf(liveCid));
+    document.querySelectorAll("video[data-glazok-slot]").forEach(el => {
+      const n = Number(el.dataset.glazokSlot);
+      const cid = Object.keys(slotByCid).find(k => Number(slotByCid[k]) === n);
+      el.dataset.glazokGrade = JSON.stringify(gradeOf(cid));
+    });
+  }
   const msg = Object.assign({ type: "grade" }, gradeOf(liveCid));
   if (lastGradeMsg && JSON.stringify(lastGradeMsg) === JSON.stringify(msg)) return;
   lastGradeMsg = msg;

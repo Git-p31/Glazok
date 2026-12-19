@@ -28,6 +28,7 @@
       "preload.js",
       "vcam.js",
       "ndi.js",
+      "grade.js",
       "package.json"
     ],
     "extraResources": [
