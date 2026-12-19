@@ -42,6 +42,11 @@ public:
 
     enum Result { NoApp, Idle, Frame };
 
+    // Приложение прислало кадр, который мы ещё не выводили.
+    bool HasNewFrame() const { return m_hdr && m_hdr->seq != 0 && m_hdr->seq != m_shownSeq; }
+    // Кадры идут прямо сейчас (последний пришёл недавно) — тогда темп задаёт телефон, а не наш таймер.
+    bool Streaming() const { return m_lastSeq != 0 && GetTickCount() - m_lastChange < 500; }
+
     // Рисует последний кадр в dst (BGRA, вписан с полями).
     // Idle — приложение открыто, но кадров нет (dst залит чёрным); NoApp — приложения нет.
     Result Render(BYTE* dst, int dw, int dh, bool bottomUp) {
@@ -71,6 +76,7 @@ public:
                 memcpy(m_copy.data(), m_base + GLZ_HEADER_BYTES + (size_t)front * GLZ_FRAME_BYTES, bytes);
                 MemoryBarrier();
                 copied = m_hdr->seq - seqBefore < 2;
+                if (copied) m_shownSeq = seqBefore;
             }
         }
         if (!copied) {
@@ -105,114 +111,111 @@ private:
         m_base = nullptr; m_map = nullptr; m_hdr = nullptr;
     }
 
-    // Вписывает кадр в выходной размер с сохранением пропорций (поля чёрные), билинейно.
-    void Scale(const BYTE* src, int sw, int sh, bool rgba, BYTE* dst, int dw, int dh, bool bottomUp) {
-        double k = (double)dw / sw < (double)dh / sh ? (double)dw / sw : (double)dh / sh;
-        int ow = (int)(sw * k + 0.5), oh = (int)(sh * k + 0.5);
+    // Билинейная смесь двух пикселей BGRA/RGBA сразу по всем каналам (w = 0…255 — доля b).
+    static inline uint32_t Mix(uint32_t a, uint32_t b, uint32_t w) {
+        const uint32_t iw = 256 - w;
+        const uint32_t rb = (((a & 0x00FF00FFu) * iw + (b & 0x00FF00FFu) * w) >> 8) & 0x00FF00FFu;
+        const uint32_t ag = (((a >> 8) & 0x00FF00FFu) * iw + ((b >> 8) & 0x00FF00FFu) * w) & 0xFF00FF00u;
+        return rb | ag;
+    }
+    static inline uint32_t Out(uint32_t p, bool rgba) {   // в BGRA, альфа непрозрачная
+        if (rgba) p = (p & 0x0000FF00u) | ((p & 0xFFu) << 16) | ((p >> 16) & 0xFFu);
+        return p | 0xFF000000u;
+    }
+    // Координата выходного пикселя i (из n) в исходной оси длиной len: индексы двух соседей и вес второго.
+    struct Tap { int i0, i1, w; };
+    static Tap MakeTap(double f, int len) {
+        if (f < 0) f = 0;
+        if (f > len - 1) f = len - 1;
+        Tap t;
+        t.i0 = (int)f;
+        t.i1 = t.i0 + 1 < len ? t.i0 + 1 : t.i0;
+        t.w = (int)((f - t.i0) * 256);
+        return t;
+    }
+    // Поля вокруг картинки (чёрные) и адрес начала строки картинки; nullptr — строка целиком поле.
+    static uint32_t* Row(BYTE* dst, int dw, int dh, int y, int ox, int ow, int oy, int oh, bool bottomUp) {
+        const size_t dstride = (size_t)dw * 4;
+        BYTE* row = dst + (size_t)(bottomUp ? dh - 1 - y : y) * dstride;
+        if (y < oy || y >= oy + oh) { memset(row, 0, dstride); return nullptr; }
+        if (ox > 0) memset(row, 0, (size_t)ox * 4);
+        if (ox + ow < dw) memset(row + (size_t)(ox + ow) * 4, 0, (size_t)(dw - ox - ow) * 4);
+        return (uint32_t*)(row + (size_t)ox * 4);
+    }
+    static void Fit(int rw, int rh, int dw, int dh, int& ow, int& oh, int& ox, int& oy) {
+        const double k = (double)dw / rw < (double)dh / rh ? (double)dw / rw : (double)dh / rh;
+        ow = (int)(rw * k + 0.5); oh = (int)(rh * k + 0.5);
         if (ow > dw) ow = dw;
         if (oh > dh) oh = dh;
         if (ow < 1) ow = 1;
         if (oh < 1) oh = 1;
-        const int ox = (dw - ow) / 2, oy = (dh - oh) / 2;
-        const size_t dstride = (size_t)dw * 4, sstride = (size_t)sw * 4;
-
-        if (m_cacheKey[0] != sw || m_cacheKey[1] != sh || m_cacheKey[2] != ow || m_cacheKey[3] != oh) {
-            m_cacheKey[0] = sw; m_cacheKey[1] = sh; m_cacheKey[2] = ow; m_cacheKey[3] = oh;
-            m_x0.resize(ow); m_xw.resize(ow);
-            for (int x = 0; x < ow; x++) {
-                double fx = (x + 0.5) * sw / ow - 0.5;
-                if (fx < 0) fx = 0;
-                int ix = (int)fx;
-                if (ix >= sw - 1) { ix = sw - 1; fx = ix; }
-                m_x0[x] = ix;
-                m_xw[x] = (int)((fx - ix) * 256);
-            }
+        ox = (dw - ow) / 2; oy = (dh - oh) / 2;
+    }
+    // Вписывает кадр в выходной размер с сохранением пропорций (поля чёрные), билинейно.
+    // Раздельно: каждую нужную строку источника растягиваем по ширине один раз (держим две последние),
+    // затем смешиваем две такие строки по высоте.
+    void Scale(const BYTE* src8, int sw, int sh, bool rgba, BYTE* dst, int dw, int dh, bool bottomUp) {
+        int ow, oh, ox, oy;
+        Fit(sw, sh, dw, dh, ow, oh, ox, oy);
+        if (m_cacheKey[0] != sw || m_cacheKey[1] != ow) {
+            m_cacheKey[0] = sw; m_cacheKey[1] = ow;
+            m_cols.resize(ow);
+            for (int x = 0; x < ow; x++) m_cols[x] = MakeTap((x + 0.5) * sw / ow - 0.5, sw);
         }
-
+        m_hrow[0].resize(ow); m_hrow[1].resize(ow);
+        int have[2] = { -1, -1 };   // какие строки источника лежат в m_hrow
+        const uint32_t* src = (const uint32_t*)src8;
+        const Tap* cols = m_cols.data();
+        auto hrow = [&](int sy) -> const uint32_t* {
+            if (have[0] == sy) return m_hrow[0].data();
+            if (have[1] == sy) return m_hrow[1].data();
+            const int slot = have[0] < have[1] ? 0 : 1;   // вытесняем более старую (меньшую) строку
+            have[slot] = sy;
+            uint32_t* h = m_hrow[slot].data();
+            const uint32_t* s = src + (size_t)sy * sw;
+            if (ow == sw) memcpy(h, s, (size_t)sw * 4);
+            else for (int x = 0; x < ow; x++) h[x] = Mix(s[cols[x].i0], s[cols[x].i1], cols[x].w);
+            return h;
+        };
         for (int y = 0; y < dh; y++) {
-            BYTE* row = dst + (size_t)(bottomUp ? dh - 1 - y : y) * dstride;
-            if (y < oy || y >= oy + oh) { memset(row, 0, dstride); continue; }
-            if (ox > 0) memset(row, 0, (size_t)ox * 4);
-            if (ox + ow < dw) memset(row + (size_t)(ox + ow) * 4, 0, (size_t)(dw - ox - ow) * 4);
-            BYTE* d = row + (size_t)ox * 4;
-            const int ty = y - oy;
-
-            if (ow == sw && oh == sh) {   // размер совпадает — просто копия
-                const BYTE* s = src + (size_t)ty * sstride;
-                if (!rgba) memcpy(d, s, sstride);
-                else for (int x = 0; x < ow; x++, s += 4, d += 4) { d[0] = s[2]; d[1] = s[1]; d[2] = s[0]; d[3] = 255; }
+            uint32_t* d = Row(dst, dw, dh, y, ox, ow, oy, oh, bottomUp);
+            if (!d) continue;
+            const Tap ry = oh == sh ? Tap{ y - oy, y - oy, 0 } : MakeTap((y - oy + 0.5) * sh / oh - 0.5, sh);
+            const uint32_t* h0 = hrow(ry.i0);
+            if (ry.w == 0) {
+                if (rgba) for (int x = 0; x < ow; x++) d[x] = Out(h0[x], true);
+                else for (int x = 0; x < ow; x++) d[x] = h0[x] | 0xFF000000u;
                 continue;
             }
-
-            double fy = (ty + 0.5) * sh / oh - 0.5;
-            if (fy < 0) fy = 0;
-            int iy = (int)fy;
-            if (iy >= sh - 1) { iy = sh - 1; fy = iy; }
-            const int wy = (int)((fy - iy) * 256);
-            const BYTE* r0 = src + (size_t)iy * sstride;
-            const BYTE* r1 = iy + 1 < sh ? r0 + sstride : r0;
-            const int bi = rgba ? 2 : 0, ri = rgba ? 0 : 2;
-            for (int x = 0; x < ow; x++, d += 4) {
-                const int ix = m_x0[x], wx = m_xw[x];
-                const int ix1 = ix + 1 < sw ? ix + 1 : ix;
-                const BYTE* a = r0 + ix * 4; const BYTE* b = r0 + ix1 * 4;
-                const BYTE* c = r1 + ix * 4; const BYTE* e = r1 + ix1 * 4;
-                for (int ch = 0; ch < 3; ch++) {
-                    const int si = ch == 0 ? bi : ch == 1 ? 1 : ri;
-                    const int top = a[si] * (256 - wx) + b[si] * wx;
-                    const int bot = c[si] * (256 - wx) + e[si] * wx;
-                    d[ch] = (BYTE)((top * (256 - wy) + bot * wy) >> 16);
-                }
-                d[3] = 255;
-            }
+            const uint32_t* h1 = hrow(ry.i1);
+            h0 = have[0] == ry.i0 ? m_hrow[0].data() : m_hrow[1].data();   // h1 мог вытеснить другую ячейку, не h0
+            for (int x = 0; x < ow; x++) d[x] = Out(Mix(h0[x], h1[x], ry.w), rgba);
         }
     }
 
-    // То же, но кадр сначала поворачивается на rot° по часовой (телефон прислал кадр с пометкой поворота).
-    void ScaleRotated(const BYTE* src, int sw, int sh, int rot, bool rgba, BYTE* dst, int dw, int dh, bool bottomUp) {
+    // То же, но кадр сначала поворачивается на rot° по часовой (телефон прислал кадр с пометкой поворота):
+    // поворачиваем блоками во временный буфер, потом обычное вписывание.
+    void ScaleRotated(const BYTE* src8, int sw, int sh, int rot, bool rgba, BYTE* dst, int dw, int dh, bool bottomUp) {
         const int rw = rot == 180 ? sw : sh, rh = rot == 180 ? sh : sw;   // размер после поворота
-        double k = (double)dw / rw < (double)dh / rh ? (double)dw / rw : (double)dh / rh;
-        int ow = (int)(rw * k + 0.5), oh = (int)(rh * k + 0.5);
-        if (ow > dw) ow = dw;
-        if (oh > dh) oh = dh;
-        if (ow < 1) ow = 1;
-        if (oh < 1) oh = 1;
-        const int ox = (dw - ow) / 2, oy = (dh - oh) / 2;
-        const size_t dstride = (size_t)dw * 4, sstride = (size_t)sw * 4;
-        const int bi = rgba ? 2 : 0, ri = rgba ? 0 : 2;
-        const int idx[3] = { bi, 1, ri };
-
-        for (int y = 0; y < dh; y++) {
-            BYTE* row = dst + (size_t)(bottomUp ? dh - 1 - y : y) * dstride;
-            if (y < oy || y >= oy + oh) { memset(row, 0, dstride); continue; }
-            if (ox > 0) memset(row, 0, (size_t)ox * 4);
-            if (ox + ow < dw) memset(row + (size_t)(ox + ow) * 4, 0, (size_t)(dw - ox - ow) * 4);
-            BYTE* d = row + (size_t)ox * 4;
-            const double v = (y - oy + 0.5) * rh / oh - 0.5;   // координата в повёрнутом кадре
-            for (int x = 0; x < ow; x++, d += 4) {
-                const double u = (x + 0.5) * rw / ow - 0.5;
-                double fx, fy;   // координата в исходном кадре
-                if (rot == 90)       { fx = v;               fy = sh - 1 - u; }
-                else if (rot == 180) { fx = sw - 1 - u;      fy = sh - 1 - v; }
-                else                 { fx = sw - 1 - v;      fy = u; }
-                if (fx < 0) fx = 0; if (fy < 0) fy = 0;
-                if (fx > sw - 1) fx = sw - 1; if (fy > sh - 1) fy = sh - 1;
-                const int ix = (int)fx, iy = (int)fy;
-                const int ix1 = ix + 1 < sw ? ix + 1 : ix, iy1 = iy + 1 < sh ? iy + 1 : iy;
-                const int wx = (int)((fx - ix) * 256), wy = (int)((fy - iy) * 256);
-                const BYTE* a = src + (size_t)iy * sstride + ix * 4;
-                const BYTE* b = src + (size_t)iy * sstride + ix1 * 4;
-                const BYTE* c = src + (size_t)iy1 * sstride + ix * 4;
-                const BYTE* e = src + (size_t)iy1 * sstride + ix1 * 4;
-                for (int ch = 0; ch < 3; ch++) {
-                    const int si = idx[ch];
-                    const int top = a[si] * (256 - wx) + b[si] * wx;
-                    const int bot = c[si] * (256 - wx) + e[si] * wx;
-                    d[ch] = (BYTE)((top * (256 - wy) + bot * wy) >> 16);
+        m_rot.resize((size_t)rw * rh);
+        const uint32_t* s = (const uint32_t*)src8;
+        uint32_t* r = m_rot.data();
+        if (rot == 180) {
+            const size_t n = (size_t)sw * sh;
+            for (size_t i = 0; i < n; i++) r[i] = s[n - 1 - i];
+        } else {
+            const int T = 32;
+            for (int by = 0; by < rh; by += T)
+                for (int bx = 0; bx < rw; bx += T) {
+                    const int ey = by + T < rh ? by + T : rh, ex = bx + T < rw ? bx + T : rw;
+                    for (int y = by; y < ey; y++) {
+                        uint32_t* d = r + (size_t)y * rw;
+                        if (rot == 90) for (int x = bx; x < ex; x++) d[x] = s[(size_t)(sh - 1 - x) * sw + y];
+                        else           for (int x = bx; x < ex; x++) d[x] = s[(size_t)x * sw + (sw - 1 - y)];
+                    }
                 }
-                d[3] = 255;
-            }
         }
+        Scale((const BYTE*)r, rw, rh, rgba, dst, dw, dh, bottomUp);
     }
 
     int m_index;
@@ -225,8 +228,10 @@ private:
     DWORD m_lastTry = 0;
     uint32_t m_lastSeq = 0;
     DWORD m_lastChange = 0;
-    int m_cacheKey[4] = { 0, 0, 0, 0 };
-    std::vector<int> m_x0, m_xw;
+    uint32_t m_shownSeq = 0;
+    int m_cacheKey[2] = { 0, 0 };
+    std::vector<Tap> m_cols;
+    std::vector<uint32_t> m_hrow[2], m_rot;
 };
 
 // ---------------------------------------------------------------- заставка «нет сигнала»
@@ -361,7 +366,13 @@ public:
     HRESULT OnThreadCreate() override {
         m_frameNo = 0;
         QueryPerformanceFrequency(&m_freq);
-        QueryPerformanceCounter(&m_start);
+        QueryPerformanceCounter(&m_last);
+        // Без этого Sleep(1) спит ~15,6 мс и кадры выходят неровно — в эфире видно как рывки.
+        m_timerRes = timeBeginPeriod(1) == TIMERR_NOERROR;
+        return S_OK;
+    }
+    HRESULT OnThreadDestroy() override {
+        if (m_timerRes) timeEndPeriod(1), m_timerRes = false;
         return S_OK;
     }
     HRESULT FillBuffer(IMediaSample* sample) override {
@@ -371,18 +382,25 @@ public:
         REFERENCE_TIME frame = vih->AvgTimePerFrame;
         if (frame < kMinFrame || frame > kMaxFrame) frame = kDefaultFrame;
 
-        // темп: кадр каждые frame (100 нс) по реальным часам
-        const LONGLONG due = m_start.QuadPart + (LONGLONG)((double)m_freq.QuadPart * (m_frameNo * frame) / UNITS);
+        // Темп. Пока телефон шлёт кадры, выводим каждый новый кадр сразу, как он пришёл
+        // (но не чаще 0,6 периода): свой независимый таймер на тех же 30 к/с то повторял кадр, то
+        // пропускал — в эфире это рывки. Новый кадр задержался дольше 1,5 периода — повторяем прежний.
+        // Без кадров (заставка/чёрный) — ровно по периоду.
+        const LONGLONG period = (LONGLONG)((double)m_freq.QuadPart * frame / UNITS);
         for (;;) {
             LARGE_INTEGER now; QueryPerformanceCounter(&now);
-            const LONGLONG left = due - now.QuadPart;
-            if (left <= 0) {
-                if (-left > m_freq.QuadPart / 2) QueryPerformanceCounter(&m_start), m_frameNo = 0;  // отстали — сброс
-                break;
+            const LONGLONG elapsed = now.QuadPart - m_last.QuadPart;
+            if (m_frameNo == 0) break;
+            const bool streaming = m_reader.Streaming();
+            if (elapsed >= (streaming ? period * 3 / 2 : period)) break;
+            if (streaming && elapsed >= period * 6 / 10 && m_reader.HasNewFrame()) break;
+            if (!streaming && period - elapsed > m_freq.QuadPart / 500) {   // долго ждать — спим крупнее
+                Sleep((DWORD)((period - elapsed) * 1000 / m_freq.QuadPart) - 1);
+                continue;
             }
-            const DWORD ms = (DWORD)(left * 1000 / m_freq.QuadPart);
-            Sleep(ms > 1 ? ms - 1 : 0);
+            Sleep(1);
         }
+        QueryPerformanceCounter(&m_last);   // следующий кадр отсчитываем от фактического вывода — без догоняния пачкой
 
         BYTE* dst = nullptr;
         HRESULT hr = sample->GetPointer(&dst);
@@ -485,7 +503,8 @@ private:
     FrameReader m_reader;
     Placeholder m_placeholder;
     LONGLONG m_frameNo = 0;
-    LARGE_INTEGER m_freq = {}, m_start = {};
+    LARGE_INTEGER m_freq = {}, m_last = {};
+    bool m_timerRes = false;
 };
 
 // ---------------------------------------------------------------- фильтр

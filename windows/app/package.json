@@ -1,7 +1,7 @@
 {
   "name": "glazok-studio",
   "productName": "Glazok Studio",
-  "version": "1.1.0",
+  "version": "1.1.1",
   "description": "Пульт Glazok для Windows: телефоны как камеры в OBS и vMix",
   "main": "main.js",
   "private": true,
