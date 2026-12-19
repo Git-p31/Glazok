@@ -1,0 +1,85 @@
+# Сборка приложения Glazok для Android (.apk).
+# Любой push: .apk — Actions → артефакт «Glazok-Android».
+# Push в main: ещё и публикация в релиз «android-latest» по постоянной ссылке:
+#   https://github.com/<repo>/releases/download/android-latest/Glazok.apk
+# Подробно — android/README.md.
+name: Android app
+
+on:
+  push:
+    paths:
+      - "android/**"
+      - ".github/workflows/android.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: write   # публикация в релиз android-latest
+
+env:
+  RELEASE_TAG: android-latest
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Version
+        run: |
+          # versionCode растёт с каждым запуском — новая сборка ставится поверх старой.
+          echo "BUILD=${{ github.run_number }}" >> "$GITHUB_ENV"
+          echo "VERSION=1.0.${{ github.run_number }}" >> "$GITHUB_ENV"
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
+
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: "8.11.1"
+
+      - name: Own signing key (optional)
+        env:
+          KEYSTORE_B64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+        run: |
+          # Если задан секрет — подписываем своим ключом, иначе ключом из android/glazok.p12.
+          if [ -n "$KEYSTORE_B64" ]; then
+            echo "$KEYSTORE_B64" | base64 -d > "$RUNNER_TEMP/release.p12"
+            echo "ANDROID_KEYSTORE_FILE=$RUNNER_TEMP/release.p12" >> "$GITHUB_ENV"
+            echo "ANDROID_KEYSTORE_PASSWORD=${{ secrets.ANDROID_KEYSTORE_PASSWORD }}" >> "$GITHUB_ENV"
+            echo "ANDROID_KEY_ALIAS=${{ secrets.ANDROID_KEY_ALIAS }}" >> "$GITHUB_ENV"
+            echo "ANDROID_KEY_PASSWORD=${{ secrets.ANDROID_KEY_PASSWORD }}" >> "$GITHUB_ENV"
+          fi
+
+      - name: Build APK
+        working-directory: android
+        run: |
+          gradle --no-daemon assembleRelease
+          mkdir -p out
+          cp app/build/outputs/apk/release/app-release.apk out/Glazok.apk
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Glazok-Android
+          path: android/out/Glazok.apk
+          if-no-files-found: error
+
+      - name: Publish to release android-latest
+        if: github.ref == 'refs/heads/main'
+        working-directory: android/out
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          repo="${{ github.repository }}"
+          base="https://github.com/$repo/releases/download/$RELEASE_TAG"
+          if ! gh release view "$RELEASE_TAG" -R "$repo" >/dev/null 2>&1; then
+            # prerelease и не «latest»: Glazok Studio для Windows обновляется из последнего обычного релиза.
+            gh release create "$RELEASE_TAG" -R "$repo" --target "$GITHUB_SHA" --prerelease --latest=false \
+              --title "Glazok для Android" \
+              --notes "Приложение Glazok для Android. Скачать: $base/Glazok.apk. Установка — android/README.md."
+          fi
+          gh release upload "$RELEASE_TAG" -R "$repo" --clobber Glazok.apk
+          echo "APK: $base/Glazok.apk (версия $VERSION)"
